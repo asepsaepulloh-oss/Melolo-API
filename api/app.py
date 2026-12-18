@@ -1,9 +1,13 @@
-import requests
+import hashlib
+import json
 import uuid
-from typing import List, Dict, Any
-from flask import Flask, request, jsonify
+from typing import Any, Dict, List
+
+import requests
+from flask import Flask, jsonify, request
 
 app = Flask(__name__)
+
 
 class TMTReaderAPI:
     def __init__(self):
@@ -58,6 +62,12 @@ class TMTReaderAPI:
         """Generate a unique rticket."""
         return str(int(uuid.uuid1().int >> 64))
 
+    def _prepare_post_body(self, payload: Dict[str, Any]) -> tuple[bytes, str]:
+        """Serialize JSON payload and compute dynamic X-Ss-Stub (MD5 uppercase)."""
+        body_bytes = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+        x_ss_stub = hashlib.md5(body_bytes).hexdigest().upper()
+        return body_bytes, x_ss_stub
+
     def search_novels(self, query: str, offset: str = "0", limit: str = "10") -> Dict[str, Any]:
         """Search novels based on query and return extracted book information."""
         url = f"{self.base_url}/i18n_novel/search/page/v1/"
@@ -73,12 +83,12 @@ class TMTReaderAPI:
             "search_id": "",
             "_rticket": self._generate_rticket(),
         })
-        
+
         response = requests.get(url, headers=headers, params=params)
-        
+
         if response.status_code != 200:
             return {"status_code": response.status_code, "books": []}
-        
+
         json_data = response.json()
         books = self._extract_books_from_search(json_data)
         return {"status_code": response.status_code, "books": books}
@@ -87,7 +97,7 @@ class TMTReaderAPI:
         """Extract book_id, book_name, last_chapter_index, and thumb_url from search response."""
         books = []
         search_data = json_data.get("data", {}).get("search_data", [])
-        
+
         for item in search_data:
             item_books = item.get("books", [])
             for book in item_books:
@@ -95,26 +105,17 @@ class TMTReaderAPI:
                     "series_id": book.get("book_id", ""),
                     "title": book.get("book_name", ""),
                     "last_chapter_index": book.get("last_chapter_index", ""),
-                    "thumb_url": book.get("thumb_url", "")
+                    "thumb_url": book.get("thumb_url", ""),
                 }
                 books.append(book_info)
-        
+
         return books
 
     def get_video_details(self, series_id: str) -> Dict[str, Any]:
         """Get video details for a specific series and return extracted video information."""
         url = f"{self.base_url}/novel/player/video_detail/v1/"
-        headers = self.common_headers.copy()
-        headers.update({
-            "X-Ss-Stub": "238B6268DE1F0B757306031C76B5397E",
-            "Content-Encoding": "gzip",
-            "Content-Type": "application/json; charset=utf-8",
-            "Content-Length": "157",
-        })
-        params = self.common_params.copy()
-        params["_rticket"] = self._generate_rticket()
-        
-        data = {
+
+        payload = {
             "biz_param": {
                 "detail_page_version": 0,
                 "from_video_id": "",
@@ -122,16 +123,26 @@ class TMTReaderAPI:
                 "need_mp4_align": False,
                 "source": 4,
                 "use_os_player": False,
-                "video_id_type": 1
+                "video_id_type": 1,
             },
-            "series_id": series_id
+            "series_id": series_id,
         }
-        
-        response = requests.post(url, headers=headers, params=params, json=data)
-        
+
+        body_bytes, x_ss_stub = self._prepare_post_body(payload)
+
+        headers = self.common_headers.copy()
+        headers.update({
+            "X-Ss-Stub": x_ss_stub,
+            "Content-Type": "application/json; charset=utf-8",
+        })
+        params = self.common_params.copy()
+        params["_rticket"] = self._generate_rticket()
+
+        response = requests.post(url, headers=headers, params=params, data=body_bytes)
+
         if response.status_code != 200:
             return {"status_code": response.status_code, "videos": []}
-        
+
         json_data = response.json()
         videos = self._extract_videos_from_details(json_data)
         return {"status_code": response.status_code, "videos": videos}
@@ -140,31 +151,23 @@ class TMTReaderAPI:
         """Extract duration, digged_count, vid, and vid_index from video details response."""
         videos = []
         video_list = json_data.get("data", {}).get("video_data", {}).get("video_list", [])
-        
+
         for video in video_list:
             video_info = {
                 "duration": video.get("duration", 0),
                 "digged_count": video.get("digged_count", 0),
                 "video_id": video.get("vid", ""),
-                "chapter": video.get("vid_index", "")
+                "chapter": video.get("vid_index", ""),
             }
             videos.append(video_info)
-        
+
         return videos
 
     def get_video_model(self, video_id: str) -> Dict[str, Any]:
         """Get video model information and return extracted URL information."""
         url = f"{self.base_url}/novel/player/video_model/v1/"
-        headers = self.common_headers.copy()
-        headers.update({
-            "X-Ss-Stub": "B7FB786F2CAA8B9EFB7C67A524B73AFB",
-            "Content-Encoding": "gzip",
-            "Content-Type": "application/json; charset=utf-8",
-        })
-        params = self.common_params.copy()
-        params["_rticket"] = self._generate_rticket()
-        
-        data = {
+
+        payload = {
             "biz_param": {
                 "detail_page_version": 0,
                 "device_level": 3,
@@ -174,26 +177,46 @@ class TMTReaderAPI:
                 "source": 4,
                 "use_os_player": False,
                 "video_id_type": 0,
-                "video_platform": 3
+                "video_platform": 3,
             },
-            "video_id": video_id
+            "video_id": video_id,
         }
-        
-        response = requests.post(url, headers=headers, params=params, json=data)
-        
+
+        body_bytes, x_ss_stub = self._prepare_post_body(payload)
+
+        headers = self.common_headers.copy()
+        headers.update({
+            "X-Ss-Stub": x_ss_stub,
+            "Content-Type": "application/json; charset=utf-8",
+        })
+        params = self.common_params.copy()
+        params["_rticket"] = self._generate_rticket()
+
+        response = requests.post(url, headers=headers, params=params, data=body_bytes)
+
         if response.status_code != 200:
-            return {"status_code": response.status_code, "video_urls": {}}
-        
+            return {"status_code": response.status_code, "video_urls": {}, "error": response.text}
+
         json_data = response.json()
         video_urls = self._extract_video_urls(json_data)
-        return {"status_code": response.status_code, "video_urls": video_urls}
+
+        result: Dict[str, Any] = {
+            "status_code": response.status_code,
+            "video_urls": video_urls,
+        }
+
+        # Sementara: tampilkan respons mentah jika main_url & backup_url masih kosong
+        if not video_urls.get("main_url") and not video_urls.get("backup_url"):
+            result["debug_raw"] = json_data
+
+        return result
 
     def _extract_video_urls(self, json_data: Dict[str, Any]) -> Dict[str, Any]:
         """Extract backup_url and main_url from video model response."""
         data = json_data.get("data", {})
         return {
             "backup_url": data.get("backup_url", ""),
-            "main_url": data.get("main_url", "")
+            "main_url": data.get("main_url", ""),
         }
 
     def get_recommendations(self) -> Dict[str, Any]:
@@ -235,11 +258,11 @@ class TMTReaderAPI:
             "cdid": "69a17f9e-cbed-49b2-9523-4d5397905fdc",
             "_rticket": self._generate_rticket(),
         })
-        
+
         response = requests.get(url, headers=headers, params=params)
         if response.status_code != 200:
             return {"status_code": response.status_code, "recommendations": []}
-        
+
         json_data = response.json()
         recommendations = self._extract_recommendations(json_data)
         return {"status_code": response.status_code, "recommendations": recommendations}
@@ -249,59 +272,65 @@ class TMTReaderAPI:
         recommendations = []
         scroll_words = json_data.get("data", {}).get("scroll_words", [])
         search_infos = json_data.get("data", {}).get("search_infos", [])
-        
+
         for word, info in zip(scroll_words, search_infos):
             recommendation = {
                 "drama_name": word,
-                "series_id": info.get("search_source_book_id", "")
+                "series_id": info.get("search_source_book_id", ""),
             }
             recommendations.append(recommendation)
-        
+
         return recommendations
+
 
 # Initialize TMTReaderAPI
 tmt_api = TMTReaderAPI()
 
-@app.route('/api/search', methods=['GET'])
+
+@app.route("/api/search", methods=["GET"])
 def search_novels():
     """API endpoint to search novels."""
-    query = request.args.get('query', default='super keren', type=str)
-    offset = request.args.get('offset', default='0', type=str)
-    limit = request.args.get('limit', default='10', type=str)
-    
+    query = request.args.get("query", default="super keren", type=str)
+    offset = request.args.get("offset", default="0", type=str)
+    limit = request.args.get("limit", default="10", type=str)
+
     if not query:
         return jsonify({"error": "Query parameter is required"}), 400
-    
+
     result = tmt_api.search_novels(query=query, offset=offset, limit=limit)
     return jsonify(result)
 
-@app.route('/api/video-details', methods=['GET'])
+
+@app.route("/api/video-details", methods=["GET"])
 def get_video_details():
     """API endpoint to get video details for a series."""
-    series_id = request.args.get('series_id', type=str)
-    
+    series_id = request.args.get("series_id", type=str)
+
     if not series_id:
         return jsonify({"error": "series_id parameter is required"}), 400
-    
+
     result = tmt_api.get_video_details(series_id=series_id)
     return jsonify(result)
 
-@app.route('/api/video-model', methods=['GET'])
+
+@app.route("/api/video-model", methods=["GET"])
 def get_video_model():
     """API endpoint to get video model information."""
-    video_id = request.args.get('video_id', type=str)
-    
+    video_id = request.args.get("video_id", type=str)
+
     if not video_id:
         return jsonify({"error": "video_id parameter is required"}), 400
-    
+
     result = tmt_api.get_video_model(video_id=video_id)
     return jsonify(result)
 
-@app.route('/api/recommend', methods=['GET'])
+
+@app.route("/api/recommend", methods=["GET"])
 def get_recommendations():
     """API endpoint to get recommended novels."""
     result = tmt_api.get_recommendations()
     return jsonify(result)
+
 
 if __name__ == "__main__":
     app.run(debug=True)
