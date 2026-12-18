@@ -3,7 +3,7 @@ import json
 import os
 import uuid
 from typing import Any, Dict, List, Optional
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode, urlparse, urlunparse
 
 import requests
 from flask import Flask, jsonify, request
@@ -15,10 +15,33 @@ CORS(app)
 DEFAULT_PROXY_URL = "https://www.wudysoft.my.id/api/tools/web/proxy/v3"
 
 
+def _normalize_proxy_url(raw_url: str) -> str:
+    """Ensure PROXY_URL points to /api/tools/web/proxy/v3 and avoids 308/405 redirects."""
+    url = (raw_url or DEFAULT_PROXY_URL).strip()
+    if not url:
+        return DEFAULT_PROXY_URL
+
+    if not url.startswith(("http://", "https://")):
+        url = f"https://{url}"
+
+    parsed = urlparse(url)
+    netloc = parsed.netloc
+    if netloc.lower() == "wudysoft.my.id":
+        netloc = "www.wudysoft.my.id"
+
+    path = parsed.path.rstrip("/")
+    if not path:
+        path = "/api/tools/web/proxy/v3"
+
+    return urlunparse((parsed.scheme, netloc, path, "", "", ""))
+
+
 class TMTReaderAPI:
     def __init__(self, proxy_url: Optional[str] = None):
         self.base_url = "https://api.tmtreader.com"
-        self.proxy_url = (proxy_url or os.environ.get("PROXY_URL") or DEFAULT_PROXY_URL).strip()
+        self.proxy_url = _normalize_proxy_url(
+            proxy_url or os.environ.get("PROXY_URL") or DEFAULT_PROXY_URL
+        )
         self.common_headers = {
             "Accept": "application/json; charset=utf-8,application/x-protobuf",
             "X-Xs-From-Web": "false",
@@ -74,6 +97,27 @@ class TMTReaderAPI:
         x_ss_stub = hashlib.md5(body_str.encode("utf-8")).hexdigest().upper()
         return body_str, x_ss_stub
 
+    def _direct_request(
+        self,
+        method: str,
+        url: str,
+        headers: Dict[str, str],
+        params: Dict[str, str],
+        body: Optional[str] = None,
+    ) -> requests.Response:
+        """Direct fallback request to api.tmtreader.com if proxy rejects or fails."""
+        direct_headers = headers.copy()
+        direct_headers["Host"] = "api.tmtreader.com"
+        if method.upper() == "POST":
+            return requests.post(
+                url,
+                headers=direct_headers,
+                params=params,
+                data=(body or "").encode("utf-8"),
+                timeout=15,
+            )
+        return requests.get(url, headers=direct_headers, params=params, timeout=15)
+
     def _proxy_request(
         self,
         method: str,
@@ -82,20 +126,56 @@ class TMTReaderAPI:
         params: Dict[str, str],
         body: Optional[str] = None,
     ) -> requests.Response:
-        """Route upstream API request through /api/tools/web/proxy/v3."""
+        """Route upstream API request through /api/tools/web/proxy/v3 with safe fallback."""
+        method_upper = method.upper()
         query_string = urlencode(params)
         target_url = f"{url}?{query_string}" if query_string else url
         forward_headers = {k: v for k, v in headers.items() if k.lower() != "host"}
 
         proxy_payload: Dict[str, Any] = {
             "url": target_url,
-            "method": method.upper(),
+            "method": method_upper,
             "headers": forward_headers,
         }
         if body is not None:
             proxy_payload["body"] = body
 
-        return requests.post(self.proxy_url, json=proxy_payload, timeout=20)
+        try:
+            response = requests.post(
+                self.proxy_url,
+                json=proxy_payload,
+                headers={"Accept": "application/json"},
+                timeout=20,
+                allow_redirects=True,
+            )
+            if response.status_code == 200:
+                return response
+        except requests.RequestException:
+            response = None
+
+        # Fallback 1: GET proxy/v3?url=... for GET requests when proxy rejects POST (e.g. 405)
+        if method_upper == "GET":
+            try:
+                get_proxy_url = f"{self.proxy_url}?url={quote(target_url, safe='')}"
+                get_response = requests.get(
+                    get_proxy_url,
+                    headers={"Accept": "application/json"},
+                    timeout=20,
+                    allow_redirects=True,
+                )
+                if get_response.status_code == 200:
+                    try:
+                        parsed_json = get_response.json()
+                        data_obj = parsed_json.get("data", {}) if isinstance(parsed_json, dict) else {}
+                        if not data_obj.get("indeed_empty"):
+                            return get_response
+                    except ValueError:
+                        pass
+            except requests.RequestException:
+                pass
+
+        # Fallback 2: Direct request to upstream if proxy returns 405/5xx or fails
+        return self._direct_request(method_upper, url, headers, params, body)
 
     def search_novels(self, query: str, offset: str = "0", limit: str = "10") -> Dict[str, Any]:
         """Search novels based on query and return extracted book information."""

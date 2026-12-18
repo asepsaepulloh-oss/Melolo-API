@@ -547,7 +547,7 @@
                 div.classList.add('recommend');
                 div.textContent = drama.drama_name;
                 div.setAttribute('data-title', drama.drama_name); // For hover overlay
-                div.addEventListener('click', () => loadDrama(drama.series_id));
+                div.addEventListener('click', () => loadDrama(drama.series_id, drama.drama_name));
                 recommendedGrid.appendChild(div);
             });
         }
@@ -621,7 +621,7 @@
                         episodesP.classList.add('episodes');
                         episodesP.textContent = `${book.last_chapter_index} episodes`;
                         div.appendChild(episodesP);
-                        div.addEventListener('click', () => loadDrama(book.series_id));
+                        div.addEventListener('click', () => loadDrama(book.series_id, book.title));
                         searchResults.appendChild(div);
                     }
                 } else {
@@ -661,14 +661,38 @@
         backBtn.addEventListener('click', () => {
             showSection(lastSection);
         });
-        async function loadDrama(series_id) {
+        async function loadDrama(series_id, dramaName = '') {
             try {
+                let resolvedSeriesId = (series_id || '').trim();
+                if (!resolvedSeriesId && dramaName) {
+                    const searchRes = await fetch(`${apiBase}/api/search?query=${encodeURIComponent(dramaName)}&limit=5`);
+                    const searchData = await searchRes.json();
+                    if (searchData.status_code === 200 && Array.isArray(searchData.books)) {
+                        const match = searchData.books.find(b => b.series_id);
+                        if (match) {
+                            resolvedSeriesId = String(match.series_id).trim();
+                        }
+                    }
+                }
+                if (!resolvedSeriesId) {
+                    if (dramaName) {
+                        searchInput.value = dramaName;
+                        lastSection = 'search';
+                        showSection('search');
+                        performSearch();
+                    }
+                    return;
+                }
                 showLoading(episodeGrid);
-                const res = await fetch(`${apiBase}/api/video-details?series_id=${series_id}`);
+                const res = await fetch(`${apiBase}/api/video-details?series_id=${encodeURIComponent(resolvedSeriesId)}`);
                 const data = await res.json();
                 if (data.status_code === 200) {
-                    episodes = data.videos;
+                    episodes = Array.isArray(data.videos) ? data.videos : [];
                     episodeGrid.innerHTML = '';
+                    if (!episodes.length) {
+                        console.warn('No episodes found for series:', resolvedSeriesId);
+                        return;
+                    }
                     episodes.forEach((ep, i) => {
                         const div = document.createElement('div');
                         div.classList.add('episode');
@@ -692,18 +716,19 @@
         async function loadEpisode(index) {
             currentEpisodeIndex = index;
             const ep = episodes[index];
+            if (!ep || !ep.video_id) return;
             try {
-                const res = await fetch(`${apiBase}/api/video-model?video_id=${ep.video_id}`);
+                const res = await fetch(`${apiBase}/api/video-model?video_id=${encodeURIComponent(ep.video_id)}`);
                 const data = await res.json();
                 if (data.status_code === 200) {
                     const url = data.video_urls.main_url || data.video_urls.backup_url;
                     if (url) {
                         video.src = url;
                         video.load();
-                        video.play();
+                        video.play().catch(() => {});
                         updateActiveEpisode();
                     } else {
-                        console.error('No video URL found');
+                        console.warn('No video URL found', data);
                     }
                 } else {
                     console.error('Error loading video model:', data);

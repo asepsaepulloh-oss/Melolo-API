@@ -38,9 +38,26 @@ interface RecommendationItem {
   series_id: string;
 }
 
+function normalizeProxyUrl(rawUrl?: string): string {
+  let value = (rawUrl || DEFAULT_PROXY_URL).trim();
+  if (!value) return DEFAULT_PROXY_URL;
+  if (!/^https?:\/\//i.test(value)) {
+    value = `https://${value}`;
+  }
+  const parsed = new URL(value);
+  if (parsed.hostname.toLowerCase() === 'wudysoft.my.id') {
+    parsed.hostname = 'www.wudysoft.my.id';
+  }
+  const trimmedPath = parsed.pathname.replace(/\/+$/, '');
+  parsed.pathname = trimmedPath || '/api/tools/web/proxy/v3';
+  parsed.search = '';
+  parsed.hash = '';
+  return parsed.toString();
+}
+
 class TMTReaderAPI {
   private readonly baseUrl = 'https://api.tmtreader.com';
-  private readonly proxyUrl = (process.env.PROXY_URL || DEFAULT_PROXY_URL).trim();
+  private readonly proxyUrl = normalizeProxyUrl(process.env.PROXY_URL);
 
   private readonly commonHeaders: Record<string, string> = {
     Accept: 'application/json; charset=utf-8,application/x-protobuf',
@@ -143,11 +160,47 @@ class TMTReaderAPI {
       proxyPayload.body = body;
     }
 
-    return fetch(this.proxyUrl, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(proxyPayload),
-      signal: AbortSignal.timeout(20000),
+    try {
+      const res = await fetch(this.proxyUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify(proxyPayload),
+        redirect: 'follow',
+        signal: AbortSignal.timeout(20000),
+      });
+      if (res.status === 200) {
+        return res;
+      }
+    } catch {
+      // Fall through to GET proxy / direct fallback
+    }
+
+    if (method === 'GET') {
+      try {
+        const getRes = await fetch(`${this.proxyUrl}?url=${encodeURIComponent(targetUrl)}`, {
+          method: 'GET',
+          headers: { Accept: 'application/json' },
+          redirect: 'follow',
+          signal: AbortSignal.timeout(20000),
+        });
+        if (getRes.status === 200) {
+          const clone = getRes.clone();
+          const parsed = (await clone.json().catch(() => null)) as Record<string, unknown> | null;
+          const dataObj = (parsed?.data ?? {}) as Record<string, unknown>;
+          if (!dataObj.indeed_empty) {
+            return getRes;
+          }
+        }
+      } catch {
+        // Fall through to direct request
+      }
+    }
+
+    return fetch(targetUrl, {
+      method,
+      headers: forwardHeaders,
+      body: method === 'POST' ? body : undefined,
+      signal: AbortSignal.timeout(15000),
     });
   }
 
