@@ -1,0 +1,5 @@
+{
+  "name": "Melolo API",
+  "description": "API documentation, web proxy, and drama streaming interface for Melolo novel and video endpoints.",
+  "requestFramePermissions": []
+}
