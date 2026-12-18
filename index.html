@@ -278,58 +278,6 @@
     </div>
 
 
-    <!-- =======================
-        Endpoint /api/tools/web/proxy/v3
-    ======================= -->
-    <div class="p-4 border-2 border-black rounded-xl shadow-[4px_4px_0px_0px_rgba(0,0,0,1)] bg-yellow-200 dark:bg-yellow-600">
-    <div class="flex items-center justify-between cursor-pointer" onclick="toggleEndpoint('endpoint-proxy-v3')">
-        <h2 class="font-bold flex items-center gap-2">
-        <i data-lucide="globe" class="w-5 h-5"></i> GET /api/tools/web/proxy/v3
-        </h2>
-        <i data-lucide="chevron-down" class="w-5 h-5"></i>
-    </div>
-    <div id="endpoint-proxy-v3" class="accordion mt-4 space-y-4">
-        <div class="flex items-center gap-2 font-semibold">
-        <i data-lucide="bookmark" class="w-5 h-5"></i> Cara pakai API:
-        </div>
-        <div class="relative">
-        <pre class="cara-pakai font-mono rounded-md text-sm overflow-x-auto bg-green-100 text-gray-900 p-3 border border-green-200"><code>    GET https://melolo-api.vercel.app/api/tools/web/proxy/v3?url=https%3A%2F%2Fexample.com</code></pre>
-        </div>
-        <div class="flex items-center gap-2 font-semibold">
-        <i data-lucide="terminal" class="w-5 h-5"></i> Response:
-        </div>
-        <div class="relative">
-        <pre class="font-mono rounded-md text-sm overflow-x-auto bg-green-100 dark:bg-green-800"><code class="language-json">{
-    "status": "Proxied raw response body with original Content-Type"
-    }</code></pre>
-        </div>
-        <div class="flex items-center gap-2 font-semibold mt-4">
-        <i data-lucide="code" class="w-5 h-5"></i> Example Requests:
-        </div>
-        <div class="relative w-max">
-        <div id="lang-tabs-proxy-v3" class="flex gap-2 relative">
-            <button class="lang-btn px-3 py-1 rounded font-medium text-sm bg-orange-300 text-gray-900" data-lang="python">Python</button>
-            <button class="lang-btn px-3 py-1 rounded font-medium text-sm bg-orange-300 text-gray-900" data-lang="javascript">JavaScript</button>
-            <button class="lang-btn px-3 py-1 rounded font-medium text-sm bg-orange-300 text-gray-900" data-lang="php">PHP</button>
-            <button class="lang-btn px-3 py-1 rounded font-medium text-sm bg-orange-300 text-gray-900" data-lang="bash">cURL</button>
-        </div>
-        <span id="tab-indicator-proxy-v3" class="absolute bottom-0 h-[3px] bg-red-600 rounded"></span>
-        </div>
-        <div class="relative">
-        <pre class="code-block font-mono rounded-md text-sm overflow-x-auto hidden bg-gray-100 dark:bg-gray-800"><code class="language-python">import requests
-    res = requests.get("https://melolo-api.vercel.app/api/tools/web/proxy/v3", params={"url":"https://example.com"})
-    print(res.text)</code></pre>
-        <pre class="code-block font-mono rounded-md text-sm overflow-x-auto hidden bg-gray-100 dark:bg-gray-800"><code class="language-javascript">fetch("/api/tools/web/proxy/v3?url=" + encodeURIComponent("https://example.com"))
-    .then(res=>res.text())
-    .then(data=>console.log(data))</code></pre>
-        <pre class="code-block font-mono rounded-md text-sm overflow-x-auto hidden bg-gray-100 dark:bg-gray-800"><code class="language-php">&lt;?php
-    $res = file_get_contents("https://melolo-api.vercel.app/api/tools/web/proxy/v3?url=" . urlencode("https://example.com"));
-    echo $res;</code></pre>
-        <pre class="code-block font-mono rounded-md text-sm overflow-x-auto hidden bg-gray-100 dark:bg-gray-800"><code class="language-bash">curl "https://melolo-api.vercel.app/api/tools/web/proxy/v3?url=https%3A%2F%2Fexample.com"</code></pre>
-        </div>
-    </div>
-    </div>
-
     <!-- Card Tes API GET/POST -->
     <div class="p-4 border-2 border-black rounded-xl shadow-[4px_4px_0px_0px_rgba(0,0,0,1)] bg-blue-100 dark:bg-blue-800 space-y-4">
       <h2 class="font-bold text-lg flex items-center gap-2"><i data-lucide="cpu" class="w-5 h-5"></i> Tes API</h2>

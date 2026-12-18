@@ -1,24 +1,25 @@
 import hashlib
-import ipaddress
 import json
 import os
 import uuid
-from typing import Any, Dict, List
-from urllib.parse import quote, urlparse
+from typing import Any, Dict, List, Optional
+from urllib.parse import urlencode
 
 import requests
-from flask import Flask, Response, jsonify, request
+from flask import Flask, jsonify, request
 from flask_cors import CORS
 
 app = Flask(__name__)
 CORS(app)
 
+DEFAULT_PROXY_URL = "https://www.wudysoft.my.id/api/tools/web/proxy/v3"
+
 
 class TMTReaderAPI:
-    def __init__(self):
+    def __init__(self, proxy_url: Optional[str] = None):
         self.base_url = "https://api.tmtreader.com"
+        self.proxy_url = (proxy_url or os.environ.get("PROXY_URL") or DEFAULT_PROXY_URL).strip()
         self.common_headers = {
-            "Host": "api.tmtreader.com",
             "Accept": "application/json; charset=utf-8,application/x-protobuf",
             "X-Xs-From-Web": "false",
             "Age-Range": "8",
@@ -67,11 +68,34 @@ class TMTReaderAPI:
         """Generate a unique rticket."""
         return str(int(uuid.uuid1().int >> 64))
 
-    def _prepare_post_body(self, payload: Dict[str, Any]) -> tuple[bytes, str]:
+    def _prepare_post_body(self, payload: Dict[str, Any]) -> tuple[str, str]:
         """Serialize JSON payload and compute dynamic X-Ss-Stub (MD5 uppercase)."""
-        body_bytes = json.dumps(payload, separators=(",", ":")).encode("utf-8")
-        x_ss_stub = hashlib.md5(body_bytes).hexdigest().upper()
-        return body_bytes, x_ss_stub
+        body_str = json.dumps(payload, separators=(",", ":"))
+        x_ss_stub = hashlib.md5(body_str.encode("utf-8")).hexdigest().upper()
+        return body_str, x_ss_stub
+
+    def _proxy_request(
+        self,
+        method: str,
+        url: str,
+        headers: Dict[str, str],
+        params: Dict[str, str],
+        body: Optional[str] = None,
+    ) -> requests.Response:
+        """Route upstream API request through /api/tools/web/proxy/v3."""
+        query_string = urlencode(params)
+        target_url = f"{url}?{query_string}" if query_string else url
+        forward_headers = {k: v for k, v in headers.items() if k.lower() != "host"}
+
+        proxy_payload: Dict[str, Any] = {
+            "url": target_url,
+            "method": method.upper(),
+            "headers": forward_headers,
+        }
+        if body is not None:
+            proxy_payload["body"] = body
+
+        return requests.post(self.proxy_url, json=proxy_payload, timeout=20)
 
     def search_novels(self, query: str, offset: str = "0", limit: str = "10") -> Dict[str, Any]:
         """Search novels based on query and return extracted book information."""
@@ -89,7 +113,7 @@ class TMTReaderAPI:
             "_rticket": self._generate_rticket(),
         })
 
-        response = requests.get(url, headers=headers, params=params, timeout=15)
+        response = self._proxy_request("GET", url, headers=headers, params=params)
 
         if response.status_code != 200:
             return {"status_code": response.status_code, "books": []}
@@ -133,7 +157,7 @@ class TMTReaderAPI:
             "series_id": series_id,
         }
 
-        body_bytes, x_ss_stub = self._prepare_post_body(payload)
+        body_str, x_ss_stub = self._prepare_post_body(payload)
 
         headers = self.common_headers.copy()
         headers.update({
@@ -143,7 +167,7 @@ class TMTReaderAPI:
         params = self.common_params.copy()
         params["_rticket"] = self._generate_rticket()
 
-        response = requests.post(url, headers=headers, params=params, data=body_bytes, timeout=15)
+        response = self._proxy_request("POST", url, headers=headers, params=params, body=body_str)
 
         if response.status_code != 200:
             return {"status_code": response.status_code, "videos": []}
@@ -187,7 +211,7 @@ class TMTReaderAPI:
             "video_id": video_id,
         }
 
-        body_bytes, x_ss_stub = self._prepare_post_body(payload)
+        body_str, x_ss_stub = self._prepare_post_body(payload)
 
         headers = self.common_headers.copy()
         headers.update({
@@ -197,7 +221,7 @@ class TMTReaderAPI:
         params = self.common_params.copy()
         params["_rticket"] = self._generate_rticket()
 
-        response = requests.post(url, headers=headers, params=params, data=body_bytes, timeout=15)
+        response = self._proxy_request("POST", url, headers=headers, params=params, body=body_str)
 
         if response.status_code != 200:
             return {"status_code": response.status_code, "video_urls": {}, "error": response.text}
@@ -264,7 +288,7 @@ class TMTReaderAPI:
             "_rticket": self._generate_rticket(),
         })
 
-        response = requests.get(url, headers=headers, params=params, timeout=15)
+        response = self._proxy_request("GET", url, headers=headers, params=params)
         if response.status_code != 200:
             return {"status_code": response.status_code, "recommendations": []}
 
@@ -288,87 +312,8 @@ class TMTReaderAPI:
         return recommendations
 
 
-def _is_blocked_host(hostname: str) -> bool:
-    """Block loopback, private, link-local, and internal hosts to prevent SSRF."""
-    lower = hostname.lower()
-    if (
-        lower in ("localhost", "0.0.0.0", "::1", "metadata.google.internal")
-        or lower.endswith(".local")
-        or lower.endswith(".internal")
-    ):
-        return True
-    try:
-        ip = ipaddress.ip_address(lower)
-        return (
-            ip.is_private
-            or ip.is_loopback
-            or ip.is_link_local
-            or ip.is_reserved
-            or ip.is_multicast
-            or ip.is_unspecified
-        )
-    except ValueError:
-        return False
-
-
 # Initialize TMTReaderAPI
 tmt_api = TMTReaderAPI()
-
-
-@app.route("/api/tools/web/proxy/v3", methods=["GET", "POST"])
-def web_proxy_v3():
-    """Proxy external web/media requests safely."""
-    raw_url = request.args.get("url", default="", type=str).strip()
-    if not raw_url:
-        return jsonify({"error": "url parameter is required"}), 400
-
-    parsed = urlparse(raw_url)
-    if parsed.scheme not in ("http", "https") or not parsed.hostname:
-        return jsonify({"error": "Only valid http and https URLs are allowed"}), 400
-
-    if _is_blocked_host(parsed.hostname):
-        return jsonify({"error": "Target host is not allowed"}), 403
-
-    upstream_base = os.environ.get("PROXY_UPSTREAM_URL", "").strip()
-    if upstream_base:
-        sep = "&" if "?" in upstream_base else "?"
-        target_url = f"{upstream_base}{sep}url={quote(raw_url, safe='')}"
-    else:
-        target_url = raw_url
-
-    forward_headers = {
-        "User-Agent": (
-            "Mozilla/5.0 (Linux; Android 9; SM-N976N) AppleWebKit/537.36 "
-            "(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
-        )
-    }
-    if "Range" in request.headers:
-        forward_headers["Range"] = request.headers["Range"]
-
-    try:
-        if request.method == "POST":
-            body = request.get_data()
-            if request.content_type:
-                forward_headers["Content-Type"] = request.content_type
-            upstream = requests.post(
-                target_url, headers=forward_headers, data=body, timeout=20, allow_redirects=True
-            )
-        else:
-            upstream = requests.get(
-                target_url, headers=forward_headers, timeout=20, allow_redirects=True
-            )
-
-        resp_headers = {
-            "Content-Type": upstream.headers.get("Content-Type", "application/octet-stream"),
-            "Cache-Control": "public, max-age=300",
-        }
-        for header_name in ("Content-Length", "Accept-Ranges", "Content-Range"):
-            if header_name in upstream.headers:
-                resp_headers[header_name] = upstream.headers[header_name]
-
-        return Response(upstream.content, status=upstream.status_code, headers=resp_headers)
-    except requests.RequestException as exc:
-        return jsonify({"error": "Proxy request failed", "details": str(exc)}), 502
 
 
 @app.route("/api/search", methods=["GET"])

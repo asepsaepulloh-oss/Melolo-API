@@ -8,6 +8,8 @@ import type { Request, Response } from 'express';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
+const DEFAULT_PROXY_URL = 'https://www.wudysoft.my.id/api/tools/web/proxy/v3';
+
 const app = express();
 app.use(cors());
 app.use(express.json({ limit: '2mb' }));
@@ -38,6 +40,7 @@ interface RecommendationItem {
 
 class TMTReaderAPI {
   private readonly baseUrl = 'https://api.tmtreader.com';
+  private readonly proxyUrl = (process.env.PROXY_URL || DEFAULT_PROXY_URL).trim();
 
   private readonly commonHeaders: Record<string, string> = {
     Accept: 'application/json; charset=utf-8,application/x-protobuf',
@@ -87,7 +90,6 @@ class TMTReaderAPI {
   };
 
   private generateRticket(): string {
-    // Matches Python str(int(uuid.uuid1().int >> 64))
     const ts = BigInt(Date.now()) * 10000n + 122192928000000000n;
     const timeLow = ts & 0xffffffffn;
     const timeMid = (ts >> 32n) & 0xffffn;
@@ -117,6 +119,38 @@ class TMTReaderAPI {
     return url.toString();
   }
 
+  private async proxyRequest(
+    method: 'GET' | 'POST',
+    pathname: string,
+    headers: Record<string, string>,
+    params: Record<string, string>,
+    body?: string
+  ): Promise<globalThis.Response> {
+    const targetUrl = this.buildUrl(pathname, params);
+    const forwardHeaders: Record<string, string> = {};
+    for (const [k, v] of Object.entries(headers)) {
+      if (k.toLowerCase() !== 'host') {
+        forwardHeaders[k] = v;
+      }
+    }
+
+    const proxyPayload: Record<string, unknown> = {
+      url: targetUrl,
+      method,
+      headers: forwardHeaders,
+    };
+    if (body !== undefined) {
+      proxyPayload.body = body;
+    }
+
+    return fetch(this.proxyUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(proxyPayload),
+      signal: AbortSignal.timeout(20000),
+    });
+  }
+
   async searchNovels(
     query: string,
     offset = '0',
@@ -134,12 +168,12 @@ class TMTReaderAPI {
       _rticket: this.generateRticket(),
     };
 
-    const url = this.buildUrl('/i18n_novel/search/page/v1/', params);
-    const response = await fetch(url, {
-      method: 'GET',
-      headers: { ...this.commonHeaders },
-      signal: AbortSignal.timeout(15000),
-    });
+    const response = await this.proxyRequest(
+      'GET',
+      '/i18n_novel/search/page/v1/',
+      { ...this.commonHeaders },
+      params
+    );
 
     if (response.status !== 200) {
       return { status_code: response.status, books: [] };
@@ -202,13 +236,13 @@ class TMTReaderAPI {
       _rticket: this.generateRticket(),
     };
 
-    const url = this.buildUrl('/novel/player/video_detail/v1/', params);
-    const response = await fetch(url, {
-      method: 'POST',
+    const response = await this.proxyRequest(
+      'POST',
+      '/novel/player/video_detail/v1/',
       headers,
-      body,
-      signal: AbortSignal.timeout(15000),
-    });
+      params,
+      body
+    );
 
     if (response.status !== 200) {
       return { status_code: response.status, videos: [] };
@@ -272,13 +306,13 @@ class TMTReaderAPI {
       _rticket: this.generateRticket(),
     };
 
-    const url = this.buildUrl('/novel/player/video_model/v1/', params);
-    const response = await fetch(url, {
-      method: 'POST',
+    const response = await this.proxyRequest(
+      'POST',
+      '/novel/player/video_model/v1/',
       headers,
-      body,
-      signal: AbortSignal.timeout(15000),
-    });
+      params,
+      body
+    );
 
     if (response.status !== 200) {
       return {
@@ -357,12 +391,12 @@ class TMTReaderAPI {
       _rticket: this.generateRticket(),
     };
 
-    const url = this.buildUrl('/i18n_novel/search/scroll_recommend/v1/', params);
-    const response = await fetch(url, {
-      method: 'GET',
+    const response = await this.proxyRequest(
+      'GET',
+      '/i18n_novel/search/scroll_recommend/v1/',
       headers,
-      signal: AbortSignal.timeout(15000),
-    });
+      params
+    );
 
     if (response.status !== 200) {
       return { status_code: response.status, recommendations: [] };
@@ -394,116 +428,7 @@ class TMTReaderAPI {
 
 const tmtApi = new TMTReaderAPI();
 
-function isBlockedHost(hostname: string): boolean {
-  const lower = hostname.toLowerCase();
-  if (
-    lower === 'localhost' ||
-    lower === '0.0.0.0' ||
-    lower === '::1' ||
-    lower.endsWith('.local') ||
-    lower.endsWith('.internal') ||
-    lower === 'metadata.google.internal'
-  ) {
-    return true;
-  }
-
-  // Block private IPv4 ranges and link-local / cloud metadata IPs
-  const ipv4Match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(lower);
-  if (ipv4Match) {
-    const a = Number(ipv4Match[1]);
-    const b = Number(ipv4Match[2]);
-    if (
-      a === 10 ||
-      a === 127 ||
-      a === 0 ||
-      (a === 169 && b === 254) ||
-      (a === 172 && b >= 16 && b <= 31) ||
-      (a === 192 && b === 168)
-    ) {
-      return true;
-    }
-  }
-
-  return false;
-}
-
-// Web Proxy v3 endpoint (/api/tools/web/proxy/v3?url=...)
-app.all('/api/tools/web/proxy/v3', async (req: Request, res: Response) => {
-  const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
-  if (!rawUrl) {
-    res.status(400).json({ error: 'url parameter is required' });
-    return;
-  }
-
-  let targetUrl: URL;
-  try {
-    targetUrl = new URL(rawUrl);
-  } catch {
-    res.status(400).json({ error: 'Invalid url parameter' });
-    return;
-  }
-
-  if (targetUrl.protocol !== 'http:' && targetUrl.protocol !== 'https:') {
-    res.status(400).json({ error: 'Only http and https URLs are allowed' });
-    return;
-  }
-
-  if (isBlockedHost(targetUrl.hostname)) {
-    res.status(403).json({ error: 'Target host is not allowed' });
-    return;
-  }
-
-  try {
-    const upstreamBase = process.env.PROXY_UPSTREAM_URL?.trim();
-    const fetchUrl = upstreamBase
-      ? `${upstreamBase}${upstreamBase.includes('?') ? '&' : '?'}url=${encodeURIComponent(targetUrl.toString())}`
-      : targetUrl.toString();
-
-    const forwardHeaders: Record<string, string> = {
-      'User-Agent':
-        'Mozilla/5.0 (Linux; Android 9; SM-N976N) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36',
-    };
-
-    const rangeHeader = req.headers.range;
-    if (typeof rangeHeader === 'string') {
-      forwardHeaders.Range = rangeHeader;
-    }
-
-    const method = req.method === 'POST' ? 'POST' : 'GET';
-    const fetchInit: RequestInit = {
-      method,
-      headers: forwardHeaders,
-      redirect: 'follow',
-      signal: AbortSignal.timeout(20000),
-    };
-
-    if (method === 'POST' && req.body && Object.keys(req.body as object).length > 0) {
-      forwardHeaders['Content-Type'] = 'application/json; charset=utf-8';
-      fetchInit.body = JSON.stringify(req.body);
-    }
-
-    const upstreamRes = await fetch(fetchUrl, fetchInit);
-    const contentType = upstreamRes.headers.get('content-type') || 'application/octet-stream';
-    const contentLength = upstreamRes.headers.get('content-length');
-    const acceptRanges = upstreamRes.headers.get('accept-ranges');
-    const contentRange = upstreamRes.headers.get('content-range');
-
-    res.status(upstreamRes.status);
-    res.setHeader('Content-Type', contentType);
-    if (contentLength) res.setHeader('Content-Length', contentLength);
-    if (acceptRanges) res.setHeader('Accept-Ranges', acceptRanges);
-    if (contentRange) res.setHeader('Content-Range', contentRange);
-    res.setHeader('Cache-Control', 'public, max-age=300');
-
-    const arrayBuffer = await upstreamRes.arrayBuffer();
-    res.send(Buffer.from(arrayBuffer));
-  } catch (error) {
-    const message = error instanceof Error ? error.message : 'Proxy request failed';
-    res.status(502).json({ error: 'Proxy request failed', details: message });
-  }
-});
-
-// Melolo API routes
+// Melolo API routes (proxied via /api/tools/web/proxy/v3)
 app.get('/api/search', async (req: Request, res: Response) => {
   const query = typeof req.query.query === 'string' ? req.query.query : 'super keren';
   const offset = typeof req.query.offset === 'string' ? req.query.offset : '0';
@@ -578,5 +503,5 @@ app.get(['/film', '/film.html'], (_req: Request, res: Response) => {
 
 const PORT = Number(process.env.PORT) || 3000;
 app.listen(PORT, '0.0.0.0', () => {
-  console.log(`Melolo API server running on http://0.0.0.0:${PORT}`);
+  console.log(`Melolo API preview server running on http://0.0.0.0:${PORT}`);
 });
