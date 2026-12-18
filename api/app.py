@@ -12,7 +12,7 @@ from flask_cors import CORS
 app = Flask(__name__)
 CORS(app)
 
-DEFAULT_PROXY_URL = "https://www.wudysoft.my.id/api/tools/web/proxy/v3"
+DEFAULT_PROXY_URL = "https://wandering-brook-c8aa.louiv-tempmail.workers.dev"
 
 
 def _normalize_proxy_url(raw_url: str) -> str:
