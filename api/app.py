@@ -1,335 +1,281 @@
-import hashlib
 import json
-import uuid
+import re
 from typing import Any, Dict, List
+from urllib.parse import quote, unquote
 
 import requests
-from flask import Flask, jsonify, request
+from bs4 import BeautifulSoup
+from flask import Flask, Response, jsonify, request, stream_with_context
+from flask_cors import CORS
 
 app = Flask(__name__)
+CORS(app)  # Izinkan CORS agar bisa diakses dari frontend mana pun
 
 
-class TMTReaderAPI:
+class MeloloWebAPI:
     def __init__(self):
-        self.base_url = "https://api.tmtreader.com"
-        self.common_headers = {
-            "Host": "api.tmtreader.com",
-            "Accept": "application/json; charset=utf-8,application/x-protobuf",
-            "X-Xs-From-Web": "false",
-            "Age-Range": "8",
-            "Sdk-Version": "2",
-            "Passport-Sdk-Version": "50357",
-            "X-Vc-Bdturing-Sdk-Version": "2.2.1.i18n",
-            "User-Agent": "com.worldance.drama/49819 (Linux; U; Android 9; in; SM-N976N; Build/QP1A.190711.020;tt-ok/3.12.13.17)",
-        }
-        self.common_params = {
-            "iid": "7549249992780367617",
-            "device_id": "6944790948585719298",
-            "ac": "wifi",
-            "channel": "gp",
-            "aid": "645713",
-            "app_name": "Melolo",
-            "version_code": "49819",
-            "version_name": "4.9.8",
-            "device_platform": "android",
-            "os": "android",
-            "ssmix": "a",
-            "device_type": "SM-N976N",
-            "device_brand": "samsung",
-            "language": "in",
-            "os_api": "28",
-            "os_version": "9",
-            "openudid": "707e4ef289dcc394",
-            "manifest_version_code": "49819",
-            "resolution": "900*1600",
-            "dpi": "320",
-            "update_version_code": "49819",
-            "current_region": "ID",
-            "carrier_region": "ID",
-            "app_language": "id",
-            "sys_language": "in",
-            "app_region": "ID",
-            "sys_region": "ID",
-            "mcc_mnc": "46002",
-            "carrier_region_v2": "460",
-            "user_language": "id",
-            "time_zone": "Asia/Bangkok",
-            "ui_language": "in",
-            "cdid": "a854d5a9-b6cd-4de7-9c43-8310f5bf513c",
+        self.base_url = "https://melolo.com"
+        self.headers = {
+            "User-Agent": (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                "AppleWebKit/537.36 (KHTML, like Gecko) "
+                "Chrome/120.0.0.0 Safari/537.36"
+            ),
+            "Accept": (
+                "text/html,application/xhtml+xml,application/xml;q=0.9,"
+                "image/avif,image/webp,image/apng,*/*;q=0.8"
+            ),
+            "Referer": "https://melolo.com/",
         }
 
-    def _generate_rticket(self) -> str:
-        """Generate a unique rticket."""
-        return str(int(uuid.uuid1().int >> 64))
+    def _clean_url(self, url: str) -> str:
+        """Rapikan URL relatif atau yang ter-escape."""
+        if not url:
+            return ""
+        url = url.replace("\\", "").strip()
+        if url.startswith("//"):
+            return "https:" + url
+        if url.startswith("/"):
+            return self.base_url + url
+        return url
 
-    def _prepare_post_body(self, payload: Dict[str, Any]) -> tuple[bytes, str]:
-        """Serialize JSON payload and compute dynamic X-Ss-Stub (MD5 uppercase)."""
-        body_bytes = json.dumps(payload, separators=(",", ":")).encode("utf-8")
-        x_ss_stub = hashlib.md5(body_bytes).hexdigest().upper()
-        return body_bytes, x_ss_stub
+    def search_novels(self, query: str, offset: int = 0, limit: int = 10) -> Dict[str, Any]:
+        """Search drama di melolo.com dan kembalikan format kompatibel (/api/search)."""
+        try:
+            url = f"{self.base_url}/search?q={quote(query)}"
+            res = requests.get(url, headers=self.headers, timeout=15)
+            if res.status_code != 200:
+                return {"status_code": res.status_code, "books": []}
 
-    def search_novels(self, query: str, offset: str = "0", limit: str = "10") -> Dict[str, Any]:
-        """Search novels based on query and return extracted book information."""
-        url = f"{self.base_url}/i18n_novel/search/page/v1/"
-        headers = self.common_headers.copy()
-        params = self.common_params.copy()
-        params.update({
-            "search_source_id": "clks###",
-            "IsFetchDebug": "false",
-            "offset": offset,
-            "cancel_search_category_enhance": "false",
-            "query": query,
-            "limit": limit,
-            "search_id": "",
-            "_rticket": self._generate_rticket(),
-        })
+            soup = BeautifulSoup(res.text, "html.parser")
+            books: List[Dict[str, Any]] = []
 
-        response = requests.get(url, headers=headers, params=params)
+            for el in soup.select(".grid > div"):
+                t = el.select_one("a.text-Title")
+                if not t:
+                    continue
 
-        if response.status_code != 200:
-            return {"status_code": response.status_code, "books": []}
+                href = self._clean_url(t.get("href", ""))
+                img = el.find("img")
+                image = self._clean_url((img.get("src") or img.get("data-src")) if img else "")
+                eps_el = el.select_one(".text-slate-500")
+                episodes = eps_el.get_text(strip=True) if eps_el else ""
 
-        json_data = response.json()
-        books = self._extract_books_from_search(json_data)
-        return {"status_code": response.status_code, "books": books}
+                books.append({
+                    # series_id diisi URL penuh (atau path) agar bisa langsung dipakai di /api/video-details
+                    "series_id": href,
+                    "title": t.get_text(strip=True),
+                    "last_chapter_index": episodes,
+                    "thumb_url": image,
+                })
 
-    def _extract_books_from_search(self, json_data: Dict[str, Any]) -> List[Dict[str, Any]]:
-        """Extract book_id, book_name, last_chapter_index, and thumb_url from search response."""
-        books = []
-        search_data = json_data.get("data", {}).get("search_data", [])
+            sliced = books[offset : offset + limit] if limit > 0 else books[offset:]
+            return {"status_code": 200, "books": sliced}
+        except Exception as e:
+            print(f"[search_novels] Error: {e}")
+            return {"status_code": 500, "books": [], "error": str(e)}
 
-        for item in search_data:
-            item_books = item.get("books", [])
-            for book in item_books:
-                book_info = {
-                    "series_id": book.get("book_id", ""),
-                    "title": book.get("book_name", ""),
-                    "last_chapter_index": book.get("last_chapter_index", ""),
-                    "thumb_url": book.get("thumb_url", ""),
-                }
-                books.append(book_info)
+    def get_recommendations(self, limit: int = 10) -> Dict[str, Any]:
+        """Ambil drama rekomendasi dari halaman utama melolo.com (/api/recommend)."""
+        try:
+            res = requests.get(self.base_url, headers=self.headers, timeout=15)
+            if res.status_code != 200:
+                return {"status_code": res.status_code, "recommendations": []}
 
-        return books
+            soup = BeautifulSoup(res.text, "html.parser")
+            recommendations: List[Dict[str, Any]] = []
+            seen = set()
+
+            for el in soup.select("div.bg-white.rounded-xl, div.min-w-45"):
+                t = el.select_one("a.text-Title")
+                if not t:
+                    continue
+
+                href = self._clean_url(t.get("href", ""))
+                if not href or href in seen:
+                    continue
+                seen.add(href)
+
+                img = el.find("img")
+                image = self._clean_url((img.get("src") or img.get("data-src")) if img else "")
+                eps_el = el.select_one(".text-slate-500")
+                episodes = eps_el.get_text(strip=True) if eps_el else "N/A"
+
+                recommendations.append({
+                    "title": t.get_text(strip=True),
+                    "drama_name": t.get_text(strip=True),
+                    "series_id": href,
+                    "thumb_url": image,
+                    "last_chapter_index": episodes,
+                })
+
+            return {"status_code": 200, "recommendations": recommendations[:limit]}
+        except Exception as e:
+            print(f"[get_recommendations] Error: {e}")
+            return {"status_code": 500, "recommendations": [], "error": str(e)}
 
     def get_video_details(self, series_id: str) -> Dict[str, Any]:
-        """Get video details for a specific series and return extracted video information."""
-        url = f"{self.base_url}/novel/player/video_detail/v1/"
+        """Ambil daftar episode & URL video dari halaman detail drama (/api/video-details)."""
+        try:
+            url = self._clean_url(unquote(series_id))
+            res = requests.get(url, headers=self.headers, timeout=15)
+            if res.status_code != 200:
+                return {"status_code": res.status_code, "videos": []}
 
-        payload = {
-            "biz_param": {
-                "detail_page_version": 0,
-                "from_video_id": "",
-                "need_all_video_definition": False,
-                "need_mp4_align": False,
-                "source": 4,
-                "use_os_player": False,
-                "video_id_type": 1,
-            },
-            "series_id": series_id,
-        }
+            html = res.text
+            title_match = re.search(r"<title>(.*?)</title>", html, re.IGNORECASE | re.DOTALL)
+            title = title_match.group(1).split("|")[0].strip() if title_match else "unknown"
 
-        body_bytes, x_ss_stub = self._prepare_post_body(payload)
+            raw_episodes = []
 
-        headers = self.common_headers.copy()
-        headers.update({
-            "X-Ss-Stub": x_ss_stub,
-            "Content-Type": "application/json; charset=utf-8",
-        })
-        params = self.common_params.copy()
-        params["_rticket"] = self._generate_rticket()
+            # Metode 1: Ambil dari JSON object episode_list
+            m = re.search(r'\\"episode_list\\":(\[.*?\])', html)
+            if m:
+                try:
+                    json_eps = json.loads(m.group(1).replace('\\"', '"'))
+                    if isinstance(json_eps, list):
+                        raw_episodes.extend(json_eps)
+                except json.JSONDecodeError:
+                    pass
 
-        response = requests.post(url, headers=headers, params=params, data=body_bytes)
+            # Metode 2: Backup via Regex Global
+            for match in re.finditer(r'"episode_id":(\d+),"url":"([^"]+)"', html):
+                raw_episodes.append({
+                    "episode_id": int(match.group(1)),
+                    "url": match.group(2),
+                })
 
-        if response.status_code != 200:
-            return {"status_code": response.status_code, "videos": []}
+            # Filter duplikat berdasarkan episode_id & urutkan
+            unique_episodes: Dict[int, str] = {}
+            for ep in raw_episodes:
+                ep_id = ep.get("episode_id")
+                ep_url = ep.get("url", "")
+                if ep_id is None or not ep_url:
+                    continue
+                unique_episodes[int(ep_id)] = self._clean_url(ep_url)
 
-        json_data = response.json()
-        videos = self._extract_videos_from_details(json_data)
-        return {"status_code": response.status_code, "videos": videos}
+            videos: List[Dict[str, Any]] = []
+            for idx, ep_id in enumerate(sorted(unique_episodes.keys()), start=1):
+                video_url = unique_episodes[ep_id]
+                videos.append({
+                    "duration": 0,
+                    "digged_count": 0,
+                    # video_id diisi URL stream langsung agar /api/video-model bisa mengembalikannya tanpa hit ulang
+                    "video_id": video_url,
+                    "chapter": idx,
+                    "episode_id": ep_id,
+                    "url": video_url,
+                })
 
-    def _extract_videos_from_details(self, json_data: Dict[str, Any]) -> List[Dict[str, Any]]:
-        """Extract duration, digged_count, vid, and vid_index from video details response."""
-        videos = []
-        video_list = json_data.get("data", {}).get("video_data", {}).get("video_list", [])
-
-        for video in video_list:
-            video_info = {
-                "duration": video.get("duration", 0),
-                "digged_count": video.get("digged_count", 0),
-                "video_id": video.get("vid", ""),
-                "chapter": video.get("vid_index", ""),
-            }
-            videos.append(video_info)
-
-        return videos
+            return {"status_code": 200, "title": title, "videos": videos}
+        except Exception as e:
+            print(f"[get_video_details] Error: {e}")
+            return {"status_code": 500, "videos": [], "error": str(e)}
 
     def get_video_model(self, video_id: str) -> Dict[str, Any]:
-        """Get video model information and return extracted URL information."""
-        url = f"{self.base_url}/novel/player/video_model/v1/"
-
-        payload = {
-            "biz_param": {
-                "detail_page_version": 0,
-                "device_level": 3,
-                "from_video_id": "",
-                "need_all_video_definition": True,
-                "need_mp4_align": False,
-                "source": 4,
-                "use_os_player": False,
-                "video_id_type": 0,
-                "video_platform": 3,
-            },
-            "video_id": video_id,
-        }
-
-        body_bytes, x_ss_stub = self._prepare_post_body(payload)
-
-        headers = self.common_headers.copy()
-        headers.update({
-            "X-Ss-Stub": x_ss_stub,
-            "Content-Type": "application/json; charset=utf-8",
-        })
-        params = self.common_params.copy()
-        params["_rticket"] = self._generate_rticket()
-
-        response = requests.post(url, headers=headers, params=params, data=body_bytes)
-
-        if response.status_code != 200:
-            return {"status_code": response.status_code, "video_urls": {}, "error": response.text}
-
-        json_data = response.json()
-        video_urls = self._extract_video_urls(json_data)
-
-        result: Dict[str, Any] = {
-            "status_code": response.status_code,
-            "video_urls": video_urls,
-        }
-
-        # Sementara: tampilkan respons mentah jika main_url & backup_url masih kosong
-        if not video_urls.get("main_url") and not video_urls.get("backup_url"):
-            result["debug_raw"] = json_data
-
-        return result
-
-    def _extract_video_urls(self, json_data: Dict[str, Any]) -> Dict[str, Any]:
-        """Extract backup_url and main_url from video model response."""
-        data = json_data.get("data", {})
-        return {
-            "backup_url": data.get("backup_url", ""),
-            "main_url": data.get("main_url", ""),
-        }
-
-    def get_recommendations(self) -> Dict[str, Any]:
-        """Get recommended novels and return extracted information."""
-        url = f"{self.base_url}/i18n_novel/search/scroll_recommend/v1/"
-        headers = self.common_headers.copy()
-        headers.update({
-            "User-Agent": "com.worldance.drama/50018 (Linux; U; Android 9; en; ASUS_Z01QD; Build/PI;tt-ok/3.12.13.17)",
-        })
-        params = self.common_params.copy()
-        params.update({
-            "from_scene": "0",
-            "iid": "7555696322994947858",
-            "device_id": "7555694633755166216",
-            "channel": "gp",
-            "version_code": "50018",
-            "version_name": "5.0.0",
-            "device_type": "ASUS_Z01QD",
-            "device_brand": "Asus",
-            "language": "in",
-            "os_api": "28",
-            "os_version": "9",
-            "openudid": "e86253b3c442b20a",
-            "manifest_version_code": "50018",
-            "resolution": "900*1600",
-            "dpi": "300",
-            "update_version_code": "50018",
-            "current_region": "ID",
-            "carrier_region": "id",
-            "app_language": "id",
-            "sys_language": "in",
-            "app_region": "ID",
-            "sys_region": "ID",
-            "mcc_mnc": "51001",
-            "carrier_region_v2": "510",
-            "user_language": "id",
-            "time_zone": "Asia/Bangkok",
-            "ui_language": "in",
-            "cdid": "69a17f9e-cbed-49b2-9523-4d5397905fdc",
-            "_rticket": self._generate_rticket(),
-        })
-
-        response = requests.get(url, headers=headers, params=params)
-        if response.status_code != 200:
-            return {"status_code": response.status_code, "recommendations": []}
-
-        json_data = response.json()
-        recommendations = self._extract_recommendations(json_data)
-        return {"status_code": response.status_code, "recommendations": recommendations}
-
-    def _extract_recommendations(self, json_data: Dict[str, Any]) -> List[Dict[str, Any]]:
-        """Extract scroll_words and search_source_book_id from recommendations response."""
-        recommendations = []
-        scroll_words = json_data.get("data", {}).get("scroll_words", [])
-        search_infos = json_data.get("data", {}).get("search_infos", [])
-
-        for word, info in zip(scroll_words, search_infos):
-            recommendation = {
-                "drama_name": word,
-                "series_id": info.get("search_source_book_id", ""),
+        """Kembalikan main_url & backup_url (/api/video-model)."""
+        video_url = self._clean_url(unquote(video_id))
+        if not video_url.startswith("http"):
+            return {
+                "status_code": 400,
+                "video_urls": {"main_url": "", "backup_url": ""},
+                "error": "video_id harus berupa URL video yang valid",
             }
-            recommendations.append(recommendation)
 
-        return recommendations
+        return {
+            "status_code": 200,
+            "video_urls": {
+                "main_url": video_url,
+                "backup_url": video_url,
+            },
+        }
 
 
-# Initialize TMTReaderAPI
-tmt_api = TMTReaderAPI()
+melolo_api = MeloloWebAPI()
 
 
 @app.route("/api/search", methods=["GET"])
 def search_novels():
-    """API endpoint to search novels."""
-    query = request.args.get("query", default="super keren", type=str)
-    offset = request.args.get("offset", default="0", type=str)
-    limit = request.args.get("limit", default="10", type=str)
+    query = request.args.get("query", default="cinta", type=str)
+    offset = request.args.get("offset", default=0, type=int)
+    limit = request.args.get("limit", default=10, type=int)
 
     if not query:
         return jsonify({"error": "Query parameter is required"}), 400
 
-    result = tmt_api.search_novels(query=query, offset=offset, limit=limit)
-    return jsonify(result)
+    return jsonify(melolo_api.search_novels(query=query, offset=offset, limit=limit))
 
 
 @app.route("/api/video-details", methods=["GET"])
 def get_video_details():
-    """API endpoint to get video details for a series."""
     series_id = request.args.get("series_id", type=str)
 
     if not series_id:
         return jsonify({"error": "series_id parameter is required"}), 400
 
-    result = tmt_api.get_video_details(series_id=series_id)
-    return jsonify(result)
+    return jsonify(melolo_api.get_video_details(series_id=series_id))
 
 
 @app.route("/api/video-model", methods=["GET"])
 def get_video_model():
-    """API endpoint to get video model information."""
     video_id = request.args.get("video_id", type=str)
 
     if not video_id:
         return jsonify({"error": "video_id parameter is required"}), 400
 
-    result = tmt_api.get_video_model(video_id=video_id)
-    return jsonify(result)
+    return jsonify(melolo_api.get_video_model(video_id=video_id))
 
 
 @app.route("/api/recommend", methods=["GET"])
 def get_recommendations():
-    """API endpoint to get recommended novels."""
-    result = tmt_api.get_recommendations()
-    return jsonify(result)
+    limit = request.args.get("limit", default=10, type=int)
+    return jsonify(melolo_api.get_recommendations(limit=limit))
+
+
+@app.route("/api/stream", methods=["GET"])
+def stream_video():
+    """Proxy streaming video opsional dengan dukungan Range request."""
+    url = request.args.get("url", "").strip()
+    if not url:
+        return Response("No URL", status=400)
+
+    video_url = unquote(url)
+    stream_headers = dict(melolo_api.headers)
+
+    range_header = request.headers.get("Range")
+    if range_header:
+        stream_headers["Range"] = range_header
+
+    try:
+        upstream = requests.get(
+            video_url,
+            headers=stream_headers,
+            stream=True,
+            timeout=30,
+        )
+
+        resp_headers = {
+            "Content-Type": upstream.headers.get("Content-Type", "video/mp4"),
+            "Accept-Ranges": "bytes",
+        }
+        if "Content-Length" in upstream.headers:
+            resp_headers["Content-Length"] = upstream.headers["Content-Length"]
+        if "Content-Range" in upstream.headers:
+            resp_headers["Content-Range"] = upstream.headers["Content-Range"]
+
+        def generate():
+            for chunk in upstream.iter_content(chunk_size=64 * 1024):
+                if chunk:
+                    yield chunk
+
+        return Response(
+            stream_with_context(generate()),
+            status=upstream.status_code,
+            headers=resp_headers,
+        )
+    except Exception as e:
+        print(f"[stream_video] Error: {e}")
+        return Response(f"Stream Error: {e}", status=500)
 
 
 if __name__ == "__main__":
